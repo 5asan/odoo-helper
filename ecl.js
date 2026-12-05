@@ -8,7 +8,8 @@ const AgedECL = (() => {
   const LIMITS = [30, 60, 90, 180, 365];
   const NB = 6;
   const WEIGHTS = [1, 2, 3, 4, 5, 0];
-  const ALLOW_RE = /allowance|expected credit|doubtful|impairment|\becl\b|مخصص|خسائر ائتمانية/i;
+  // Not plain "allowance" / "مخصص": they also match "Salaries & Allowances Payable" or the indemnity provision.
+  const ALLOW_RE = /expected credit|doubtful|impairment|\becl\b|bad debts? provision|provision for (bad|doubtful)|خسائر ائتمانية|مشكوك/i;
   const DAY = 864e5;
   // Odoo's opening entry (migrated balances): its lines say "Opening Balance(s)".
   const OPENING_RE = /opening balance|رصيد افتتاحي|الرصيد الافتتاحي|الأرصدة الافتتاحية/i;

@@ -34,7 +34,19 @@ const Audit = (() => {
   /* ---------- Settings (per company) ---------- */
   const SKEY = 'oh_audit_settings';
   const loadAll = () => { try { return JSON.parse(localStorage.getItem(SKEY) || '{}'); } catch (e) { return {}; } };
-  const cfg = () => Object.assign({ dec: 'auto', pl: '', undCode: '', undName: '' }, loadAll()[App.companyId] || {});
+  // noPartner: accounts shown as one total, without partner rows (null = not chosen yet: bank and cash accounts).
+  const cfg = () => Object.assign({ dec: 'auto', pl: '', undCode: '', undName: '', noPartner: null }, loadAll()[App.companyId] || {});
+  const CASH_RE = /bank|cash|current account|savings|call account|deposit account|petty|بنك|صندوق|نقدية|نقد/i;
+  function isCashAccount(code, name) {
+    const a = (App.data.accounts || []).find(x => String(x.code) === String(code));
+    if (a && a.type) return /cash|bank/i.test(a.type);
+    return CASH_RE.test(name || '') && !/fees|charges|expense|interest|رسوم|مصروف/i.test(name || '');
+  }
+  function noPartnerSet(m) {
+    const c = cfg();
+    if (Array.isArray(c.noPartner)) return new Set(c.noPartner);
+    return new Set(Object.keys(m.names).filter(k => k !== m.UNDK && isCashAccount(k, m.names[k])));
+  }
   function saveCfg(c) {
     const all = loadAll(); all[App.companyId] = c;
     try { localStorage.setItem(SKEY, JSON.stringify(all)); } catch (e) { /* ignore */ }
@@ -314,6 +326,7 @@ const Audit = (() => {
       let r = a.get(p); if (!r) a.set(p, r = { o: 0, d: 0, c: 0 });
       return r;
     };
+    const summary = m.noPartner || (m.noPartner = noPartnerSet(m));
     for (const l of m.lines) {
       if (l.date > to) continue;
       if (l.date >= from) { const r = get(l.code, l.p); r.d += l.D; r.c += l.C; }
@@ -323,10 +336,13 @@ const Audit = (() => {
     const accts = [...acc.entries()].map(([code, pm]) => {
       let parts = [...pm.entries()].map(([p, r]) => ({ p, o: r.o, d: r.d, c: r.c, cl: r.o + r.d - r.c })).filter(x => x.o || x.d || x.c);
       if (!parts.length) parts = [{ p: NOP, o: 0, d: 0, c: 0, cl: 0 }];
+      const whole = summary.has(code);   // shown as the account total only
+      const all = parts;
+      if (whole) parts = [];
       parts.sort((a, b) => (a.p === NOP) - (b.p === NOP) || a.p.localeCompare(b.p));
       const s = { o: 0, d: 0, c: 0, cl: 0 };
-      for (const x of parts) { s.o += x.o; s.d += x.d; s.c += x.c; s.cl += x.cl; }
-      return Object.assign({ code, show: code === UND_FALLBACK ? '' : code, name: m.names[code] || '', sk: m.sortKey(code), parts }, s);
+      for (const x of all) { s.o += x.o; s.d += x.d; s.c += x.c; s.cl += x.cl; }
+      return Object.assign({ code, show: code === UND_FALLBACK ? '' : code, name: m.names[code] || '', sk: m.sortKey(code), parts, whole }, s);
     }).sort((a, b) => cmpCode(a.sk, b.sk));
     return (m.cache[key] = { from, to, accts, items: layout(m, accts), total: sumOf(accts) });
   }
@@ -499,7 +515,28 @@ const Audit = (() => {
             <input id="auUndName" value="${U.esc(c.undName)}" placeholder="${U.esc(m.und.name)}" style="min-width:220px"></label>
         </div>
         <p class="muted small" style="margin:8px 0 0">${t('au_pl_hint', { p: m.plText })} ${t('au_groups_n', { n: m.groups.length })}</p>
+        ${renderNoPartner(m)}
       </details>`;
+  }
+
+  // Accounts shown as one total line, without partner rows (e.g. bank accounts). Remembered per company.
+  function renderNoPartner(m) {
+    const set = noPartnerSet(m);
+    const AR = LANG === 'ar';
+    const codes = Object.keys(m.names).filter(k => k !== m.UNDK && k !== UND_FALLBACK).sort(cmpCode);
+    return `
+      <h3 style="margin:14px 0 4px">${AR ? 'حسابات تظهر بالإجمالي فقط (بدون شركاء)' : 'Accounts shown as a total only (no partner rows)'}</h3>
+      <p class="muted small" style="margin:0 0 6px">${AR ? 'مثل حسابات البنوك: يظهر رصيد الحساب فقط، وباقي الحسابات حسب الشريك. يُحفظ لهذه الشركة.'
+        : 'For example bank accounts: only the account balance is shown; all other accounts keep their partner rows. Remembered for this company.'}</p>
+      <div class="row" style="gap:6px;margin-bottom:6px">
+        <button class="btn ghost sm" type="button" id="auNopCash">${AR ? 'البنوك والنقد' : 'Bank & cash'}</button>
+        <button class="btn ghost sm" type="button" id="auNopNone">${AR ? 'لا شيء' : 'None'}</button>
+        <span class="muted small">${AR ? 'المحدد' : 'Ticked'}: ${set.size}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:2px 14px;max-height:260px;overflow:auto">
+        ${codes.map(k => `<label style="display:flex;gap:6px;align-items:flex-start;cursor:pointer"><input type="checkbox" style="margin-top:2px;flex:none" data-nop="${U.esc(k)}" ${set.has(k) ? 'checked' : ''}>
+          <span class="small">${U.esc(k)} ${U.esc(m.names[k] || '')}</span></label>`).join('')}
+      </div>`;
   }
 
   function renderResult(m) {
@@ -604,6 +641,7 @@ const Audit = (() => {
       group1: mk({ bold: true, color: { rgb: BR } }, 'F3ECF1'),
       acc: mk({ bold: true }, 'F2F2F2'),
       part: mk({ color: { rgb: '404040' } }),
+      partAcc: mk({ color: { rgb: '808080' } }),
       partName: mk({ color: { rgb: '404040' } }, null, { alignment: { indent: 1 } }),
       nop: mk({ italic: true, color: { rgb: '7F7F7F' } }, null, { alignment: { indent: 1 } }),
       total: mk({ bold: true, sz: 11 }, 'D9D9D9', { border: { top: { style: 'thin', color: { rgb: '000000' } }, bottom: { style: 'double', color: { rgb: '000000' } }, left: thin, right: thin } }),
@@ -655,9 +693,10 @@ const Audit = (() => {
       aoa.push([a.show, a.name, '', ...six(a.o, a.d, a.c, a.cl)]);
       kinds[aoa.length - 1] = 'acc';
       for (const x of a.parts) {
-        aoa.push(['', '', pName(x.p), ...six(x.o, x.d, x.c, x.cl)]);
+        // Code and account repeated on every partner row (grey), so a filter or a pivot keeps them together.
+        aoa.push([a.show, a.name, pName(x.p), ...six(x.o, x.d, x.c, x.cl)]);
         rowsMeta[aoa.length - 1] = { level: 1 };
-        kinds[aoa.length - 1] = x.p === NOP ? (c => (c === 2 ? XS.nop : XS.part)) : (c => (c === 2 ? XS.partName : XS.part));
+        kinds[aoa.length - 1] = c => (c < 2 ? XS.partAcc : c === 2 ? (x.p === NOP ? XS.nop : XS.partName) : XS.part);
       }
     }
     const s = tb.total;
@@ -750,6 +789,17 @@ const Audit = (() => {
       });
     };
     setting('#auDec', 'dec'); setting('#auPL', 'pl'); setting('#auUndCode', 'undCode'); setting('#auUndName', 'undName');
+    const setNop = codes => {
+      const c = cfg(); c.noPartner = codes; saveCfg(c);
+      st.model = null; App.rerender();
+      const o = document.getElementById('auOpts'); if (o) o.open = true;
+    };
+    root.querySelectorAll('[data-nop]').forEach(cb => cb.addEventListener('change', () =>
+      setNop([...root.querySelectorAll('[data-nop]:checked')].map(x => x.dataset.nop))));
+    const nc = q('#auNopCash'); if (nc) nc.addEventListener('click', () => {
+      const m = model(); setNop(Object.keys(m.names).filter(k => k !== m.UNDK && isCashAccount(k, m.names[k])));
+    });
+    const nn = q('#auNopNone'); if (nn) nn.addEventListener('click', () => setNop([]));
 
     root.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { st.tab = b.dataset.tab; App.rerender(); }));
     const parts = q('#auParts'); if (parts) parts.addEventListener('change', () => { st.showPartners = parts.checked; App.rerender(); });
