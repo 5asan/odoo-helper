@@ -7,6 +7,24 @@ Browser tools for Odoo 19 Accounting. Everything runs locally in the browser; fi
 - **Locally:** double-click `index.html` (Chrome or Edge), or send `dist/OdooHelper.html` (one file) to someone.
 - Internet is needed to load the PDF and Excel libraries from a CDN.
 
+## Connect it to your own Odoo (optional)
+The same files can also run **linked to Odoo**: contacts, chart of accounts, journals and analytics come straight
+from your database (nothing to upload), plus "Load from Odoo", "Create draft in Odoo" buttons and a live Dashboard.
+
+1. Extract the files to a folder (e.g. `C:\OdooHelper`).
+2. Windows: double-click **`Connect to Odoo.bat`**. Mac: double-click **`Connect to Odoo.command`**
+   (blocked? right-click it → Open → Open). Python 3.10+ is needed: if it is missing, the download page opens.
+3. Type your Odoo address, database name (Enter = automatic on odoo.com), login email and **your own API key**
+   (Odoo → your picture → My Profile → Account Security → New API Key). It is tested, then remembered on this
+   computer only (your user's app-data folder), never in this folder.
+4. Odoo Helper opens in your browser. Keep the black window open while you use it.
+   Next time: the **Odoo Helper** shortcut on the desktop (Windows), then press Enter.
+
+Odoo API access needs the Odoo Online **Custom** plan, Odoo.sh or a self-hosted Odoo. Entries are only created as
+**drafts**, after you confirm on the page. The link runs on your computer only (127.0.0.1).
+`odoo_link/` holds this part; it is copied from the Odoo AI Assistant (`export_to_odoo_helper.py` there),
+so change it there, not here.
+
 ## Update the website
 `site\` is a clone of the GitHub repository (signed in with GitHub CLI as 5asan). To publish:
 

@@ -553,7 +553,7 @@ const GL = (() => {
   /* ---------- File handling ---------- */
   async function onFiles(files) {
     const file = files[0];
-    Object.assign(st, { fileName: file.name, status: 'busy', error: '', result: null, lines: [], query: '' });
+    Object.assign(st, { fileName: file.name, status: 'busy', error: '', result: null, lines: [], query: '', odoo: false });
     App.rerender();
     await new Promise(r => setTimeout(r, 30));
     try {
@@ -602,7 +602,7 @@ const GL = (() => {
       ${busy ? `<div class="card"><span class="spinner"></span> ${U.esc(t('reading', { f: st.fileName }))}</div>` : ''}
       ${st.error ? `<div class="notice bad">${U.esc(st.error)}</div>` : ''}
       ${st.result ? renderResult() : ''}
-      ${has ? renderColumns() : ''}`;
+      ${has && !st.odoo ? renderColumns() : ''}`;
   }
 
   function renderSettings() {
@@ -700,20 +700,28 @@ const GL = (() => {
     return [...g.lines].sort((a, b) => g.odd.has(b.n) - g.odd.has(a.n) || String(a.date).localeCompare(String(b.date)));
   }
 
-  function renderLines(g) {
+  // Lines loaded from Odoo (assistant's Odoo link): the entry number opens the entry in Odoo, odd lines get "Fix".
+  const linked = () => !!(window.OdooLink && st.odoo);
+  function moveCell(l) {
+    const url = linked() && l.mid ? OdooLink.moveUrl(l.mid) : '';
+    return url ? `<a href="${U.esc(url)}" target="_blank" rel="noopener">${U.esc(l.move)}</a>` : U.esc(l.move);
+  }
+  function renderLines(g, gi) {
     const rows = sortedLines(g).slice(0, 500);
+    const fix = linked();
     return `
       <div class="table-wrap"><table>
-        <thead><tr><th>${t('h_date')}</th><th>${t('gl_h_move')}</th><th>${t('gl_h_account')}</th><th>${t('h_partner')}</th>
+        <thead><tr>${fix ? '<th></th>' : ''}<th>${t('h_date')}</th><th>${t('gl_h_move')}</th><th>${t('gl_h_account')}</th><th>${t('h_partner')}</th>
           <th>${t('h_label')}</th>${st.map.product >= 0 ? `<th>${t('gl_f_product')}</th>` : ''}
           <th class="num">${t('role_debit')}</th><th class="num">${t('role_credit')}</th>${g.note ? `<th>${t('gl_note')}</th>` : ''}</tr></thead>
         <tbody>${rows.map(l => `
-          <tr class="${g.odd.has(l.n) ? 'mismatch' : ''}">
-            <td style="white-space:nowrap">${U.esc(l.date || '')}</td><td dir="ltr" style="white-space:nowrap">${U.esc(l.move)}</td>
+          <tr class="${g.odd.has(l.n) ? 'mismatch' : ''}" data-n="${l.n}">
+            ${fix ? `<td>${g.odd.has(l.n) && l.lid ? `<button class="btn ghost sm" type="button" data-fix="${l.n}" data-fixg="${gi}">${OdooLink.fixLabel(l)}</button>` : ''}</td>` : ''}<td style="white-space:nowrap">${U.esc(l.date || '')}</td><td dir="ltr" style="white-space:nowrap">${moveCell(l)}</td>
             <td>${U.esc(l.accName)}</td><td>${U.esc(l.partner)}</td><td>${U.esc(l.label)}${l.ref && l.ref !== l.label ? ` <span class="muted small">${U.esc(l.ref)}</span>` : ''}</td>
             ${st.map.product >= 0 ? `<td>${U.esc(l.product)}</td>` : ''}
             <td class="num">${money(l.debit)}</td><td class="num">${money(l.credit)}</td>
-            ${g.note ? `<td class="muted small">${g.odd.has(l.n) ? U.esc(g.note(l)) : ''}</td>` : ''}</tr>`).join('')}
+            ${g.note ? `<td class="muted small">${g.odd.has(l.n) ? U.esc(g.note(l)) : ''}</td>` : ''}
+</tr>`).join('')}
         </tbody></table></div>
       ${g.lines.length > rows.length ? `<p class="muted small">${t('showing', { a: rows.length, b: g.lines.length })}</p>` : ''}`;
   }
@@ -821,9 +829,11 @@ const GL = (() => {
     const list = st.result ? filtered() : [];
     root.querySelectorAll('details.gl-group').forEach(d => d.addEventListener('toggle', () => {
       const body = d.querySelector('.gl-body');
-      if (d.open && !body.innerHTML) body.innerHTML = renderLines(list[+d.dataset.g]);
+      if (d.open && !body.innerHTML) body.innerHTML = renderLines(list[+d.dataset.g], +d.dataset.g);
     }));
   }
 
-  return { render, mount, _onFiles: onFiles, _state: st, _settings: settings };
+  return { render, mount, _onFiles: onFiles, _state: st, _settings: settings,
+    // Used by the assistant's Odoo link: lines already loaded from Odoo, then the same analysis.
+    _analyse: analyse, _setDec: d => { DEC = d; }, _group: i => filtered()[i] };
 })();

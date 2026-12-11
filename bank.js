@@ -470,14 +470,18 @@ const Bank = (() => {
       const lbl = one(x.label), ref = one(x.ref);
       const label = (lbl + (ref && ref !== lbl && !lbl.includes(ref) ? ' - ' + ref : '')).trim();
       let partner = x.partner || '';
+      // src: where the partner came from (file = the statement itself; name = a contact's name found in the label).
+      const src = partner ? 'file' : '';
       if (!partner && prepared.length) partner = matchPartner(label, prepared);
       if (partner) partnersFound++;
-      return { id: i + 1, date: x.date, label, partner, amount: x.amount, balance, mismatch };
+      return { id: i + 1, date: x.date, label, partner, amount: x.amount, balance, mismatch, src: src || (partner ? 'name' : '') };
     });
     if (reversed && opening == null && st.rows.length && st.rows[0].balance != null) {
       opening = rnd(st.rows[0].balance - st.rows[0].amount);
     }
     st.info = { opening, reversed, hasBalance, mismatches: st.rows.filter(r => r.mismatch).length, suggestFlip, partnersFound };
+    // Assistant's Odoo link: partners learned from Odoo's bank history / the user's own choices, lines already in Odoo.
+    if (window.OdooLink && OdooLink.bankHook) OdooLink.bankHook(st);
   }
 
   async function onFiles(files) {
@@ -506,7 +510,7 @@ const Bank = (() => {
 
   /* ---------- Export ---------- */
   function aoa(forCsv) {
-    return [OUT_HEADERS, ...st.rows.map(r => [
+    return [OUT_HEADERS, ...st.rows.filter(r => !r.skip).map(r => [
       U.fmtDate(r.date, settings.outDate), r.label, r.partner,
       forCsv ? fx(r.amount) : r.amount,
       r.balance == null ? '' : (forCsv ? fx(r.balance) : r.balance),
@@ -564,11 +568,12 @@ const Bank = (() => {
         <thead><tr><th>#</th><th>${t('h_date')}</th><th>${t('h_label')}</th><th>${t('h_partner')}</th>
           <th class="num">${t('h_amount')}</th><th class="num">${t('h_balance')}</th><th></th></tr></thead>
         <tbody>${st.rows.map((r, i) => `
-          <tr class="${r.mismatch ? 'mismatch' : ''}" data-i="${i}">
-            <td class="muted">${i + 1}</td>
+          <tr class="${r.mismatch ? 'mismatch' : ''}" data-i="${i}" ${r.skip ? 'style="opacity:.45"' : ''}>
+            <td class="muted">${i + 1}${r.inOdoo ? `<br><span class="badge soon" title="${U.esc(r.inOdooWhy || '')}">${U.esc(r.inOdooTag || 'Odoo')}</span>` : ''}</td>
             <td class="date-cell"><input data-f="date" type="date" value="${r.date}"></td>
             <td class="label-cell"><input data-f="label" dir="auto" value="${U.esc(r.label)}"></td>
-            <td class="partner-cell"><input data-f="partner" dir="auto" placeholder="—" value="${U.esc(r.partner)}"></td>
+            <td class="partner-cell"><input data-f="partner" dir="auto" placeholder="—" value="${U.esc(r.partner)}"
+              ${r.why ? `title="${U.esc(r.why)}" style="box-shadow:inset 3px 0 0 var(--${r.src === 'you' ? 'ok' : 'brand'})"` : ''}></td>
             <td class="num"><input data-f="amount" class="num ${r.amount < 0 ? 'neg' : 'pos'}" value="${fx(r.amount)}"></td>
             <td class="num"><input data-f="balance" class="num" value="${r.balance == null ? '' : fx(r.balance)}"></td>
             <td><button class="icon-btn" data-del="${i}" title="${t('remove_row')}" aria-label="${t('remove_row')}" type="button">✕</button></td>
@@ -722,5 +727,5 @@ const Bank = (() => {
   }
 
   // Exposed for testing.
-  return { render, mount, _onFiles: onFiles, _state: () => st };
+  return { _st: () => st, render, mount, _onFiles: onFiles, _state: () => st };
 })();

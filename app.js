@@ -53,7 +53,7 @@ const App = {
     const sel = document.getElementById('companySelect');
     sel.innerHTML = this.companies.map(c => `<option value="${c.id}" ${c.id === this.companyId ? 'selected' : ''}>${U.esc(c.name)}</option>`).join('');
     const items = [
-      ['home', 'nav_home'], null,
+      ['home', 'nav_home'], ...(typeof Views !== 'undefined' && Views.dashboard ? [['dashboard', 'nav_dashboard', true]] : []), null,
       ['bank', 'nav_bank', true], ['bills', 'nav_bills'],
       ['recon', 'nav_recon'], ['gl', 'nav_gl', true], ['audit', 'nav_audit', true], null,
       ['master', 'nav_master', true], ['companies', 'nav_companies', true],
