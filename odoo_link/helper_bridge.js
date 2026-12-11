@@ -325,8 +325,8 @@
       const st = Indemnity._state;
       const first = root.querySelector('#eoDrop') && root.querySelector('#eoDrop').closest('.card');
       const load = card(`<h3 style="margin-top:0">${tag}${T('Employees from Odoo', 'الموظفون من أودو')}</h3>
-        <p class="muted small" style="margin-top:0">${T('Running contracts (basic, allowances, joining date, unpaid leave) at the "As at" date below, and each employee\'s last provision from the provision account (choose it below first).',
-          'العقود السارية (الأساسي والبدلات وتاريخ الالتحاق والإجازات بدون راتب) في تاريخ "كما في" أدناه، وآخر مخصص لكل موظف من حساب المخصص (اختره أدناه أولاً).')}</p>
+        <p class="muted small" style="margin-top:0">${T('Running contracts (basic, allowances, joining date, unpaid leave) at the "As at" date below, and each employee\'s last provision from the provision account (found by itself, or choose it below). UAE: also annual leave taken and allocated (Time Off) and the last leave salary provision.',
+          'العقود السارية (الأساسي والبدلات وتاريخ الالتحاق والإجازات بدون راتب) في تاريخ "كما في" أدناه، وآخر مخصص لكل موظف من حساب المخصص (يُوجد تلقائياً، أو اختره أدناه). الإمارات: أيضاً الإجازات السنوية المأخوذة والمخصصة (الإجازات) وآخر مخصص إجازات.')}</p>
         <button class="btn" id="olEoLoad" type="button">${T('Load employees from Odoo', 'تحميل الموظفين من أودو')}</button>`);
       after(first, load);
       // The page's own settings (provision / expense account) live in its localStorage entry per company.
@@ -373,32 +373,69 @@
             `آخر مخصص مأخوذ من ${p.account_label} (تم إيجاده تلقائياً؛ غيّر "حساب المخصص" أدناه إذا لم يكن الصحيح).`) : '';
         if (notes.length) st.error = [st.error, ...notes].filter(Boolean).join(' ');
       };
+      // UAE: leave salary provision account + each employee's last leave provision; the law follows the company's
+      // country the first time (the user can still switch it).
+      const takeLeave = d => {
+        const cur = Indemnity._model().c;
+        const patch = {};
+        if (d.country === 'AE' && !cur.lawSet && cur.law !== 'uae') Object.assign(patch, { law: 'uae', days: 30 });
+        const lp = d.leave_previous || {};
+        if (!lp.missing) {
+          if (lp.detected || !cur.lProvAcc) patch.lProvAcc = lp.account_label;
+          if (!cur.lExpAcc && lp.expense_label) patch.lExpAcc = lp.expense_label;
+        }
+        if (Object.keys(patch).length) eoCfg(patch);
+        const byPid = new Map((d.employees || []).map(x => [x.pid, x]));
+        for (const e of st.emps) {
+          const x = (e.pid && byPid.get(e.pid)) || (d.employees || []).find(y => y.name === e.name);
+          if (x) Object.assign(e, { ltaken: x.ltaken, lalloc: x.lalloc, lprev: x.lprev });
+        }
+        if (Indemnity._model().c.law !== 'uae') return '';
+        const notes = [];
+        if (d.leave_types && d.leave_types.length) notes.push(T(`Annual leave taken${d.leave_allocations ? ' and allocated' : ''} from Odoo Time Off (${d.leave_types.join(', ')}).`,
+          `الإجازات السنوية المأخوذة${d.leave_allocations ? ' والمخصصة' : ''} من إجازات أودو (${d.leave_types.join('، ')}).`));
+        else notes.push(T('No annual leave type found in Odoo Time Off: leave days taken are 0; enter them per employee (Edit) if needed.',
+          'لم يتم العثور على نوع إجازة سنوية في إجازات أودو: الأيام المأخوذة = 0؛ أدخلها لكل موظف (تعديل) إذا لزم.'));
+        if (lp.missing) notes.push(T('The leave salary provision account was not found: choose it in Settings (Leave salary provision account); each employee\'s last leave provision then loads by itself.',
+          'لم يتم العثور على حساب مخصص الإجازات: اختره في الإعدادات (حساب مخصص الإجازات)؛ يتم بعدها تحميل آخر مخصص إجازات لكل موظف تلقائياً.'));
+        else if (!lp.split && lp.total) notes.push(T(`The leave provision account ${lp.account_label} has ${lp.total.toLocaleString('en-US')} but not per employee: last leave provision per employee is left at 0.`,
+          `حساب مخصص الإجازات ${lp.account_label} رصيده ${lp.total.toLocaleString('en-US')} لكن ليس حسب الموظف: آخر مخصص إجازات لكل موظف = 0.`));
+        else if (lp.detected) notes.push(T(`Last leave provision taken from ${lp.account_label} (found automatically).`, `آخر مخصص إجازات مأخوذ من ${lp.account_label} (تم إيجاده تلقائياً).`));
+        if (lp.unmatched && lp.unmatched.length) notes.push(T(`Leave provision not matched to any employee (left out): ${lp.unmatched.map(x => `${x.partner} ${x.balance.toLocaleString('en-US', { maximumFractionDigits: 3 })}`).join(' · ')}.`,
+          `مخصص إجازات غير مطابق لأي موظف (مستبعد): ${lp.unmatched.map(x => `${x.partner} ${x.balance.toLocaleString('en-US', { maximumFractionDigits: 3 })}`).join(' · ')}.`));
+        return notes.join(' ');
+      };
+      const leaveAcc = () => (document.getElementById('eoLProvAcc') || {}).value || '';
       load.querySelector('#olEoLoad').addEventListener('click', async e => {
         const asOf = (root.querySelector('#eoDate') || {}).value || '';
         const prov = (root.querySelector('#eoProvAcc') || {}).value || '';
         busy(e.target, true);
         try {
-          const d = await OL.get('/api/eosi_employees', { as_of: asOf, prov });
+          const d = await OL.get('/api/eosi_employees', { as_of: asOf, prov, lprov: leaveAcc() });
           if (!d.employees.length) throw new Error(T('No running contracts in Odoo for this company.', 'لا توجد عقود سارية في أودو لهذه الشركة.'));
           st.emps = d.employees.map(x => Object.assign({ id: U.uid() }, x));
           st.files = [T('Odoo HR contracts', 'عقود الموارد البشرية في أودو')];
           st.fromOdoo = App.companyId;
           takePrevious(d, d.employees);
+          const ln = takeLeave(d);
+          if (ln) st.error = [st.error, ln].filter(Boolean).join(' ');
         } catch (x) { st.error = T('Could not load from Odoo: ', 'تعذر التحميل من أودو: ') + x.message; }
         busy(e.target, false);
         App.rerender();
       });
       // Provision account or date changed after loading from Odoo: reload each employee's last provision.
-      for (const id of ['#eoProvAcc', '#eoDate']) {
+      for (const id of ['#eoProvAcc', '#eoDate', '#eoLProvAcc']) {
         const el = root.querySelector(id);
         if (el) el.addEventListener('change', async () => {
           if (st.fromOdoo !== App.companyId || !st.emps.length) return;
-          const prov = (document.getElementById('eoProvAcc') || el).value || '';
+          const prov = (document.getElementById('eoProvAcc') || {}).value || '';
           const asOf = (document.getElementById('eoDate') || {}).value || '';
-          if (!prov.trim()) return;
+          if (!prov.trim() && !leaveAcc().trim()) return;
           try {
-            const d = await OL.get('/api/eosi_employees', { as_of: asOf, prov });
-            takePrevious(d, d.employees);
+            const d = await OL.get('/api/eosi_employees', { as_of: asOf, prov, lprov: leaveAcc() });
+            if (prov.trim()) takePrevious(d, d.employees);
+            const ln = takeLeave(d);
+            if (ln) st.error = [st.error, ln].filter(Boolean).join(' ');
           } catch (x) { st.error = T('Could not load the last provision from Odoo: ', 'تعذر تحميل آخر مخصص من أودو: ') + x.message; }
           App.rerender();
         });
@@ -415,12 +452,14 @@
       btn.addEventListener('click', () => {
         // Employees loaded from Odoo carry their own contact id: use it instead of looking the name up.
         // The reversal of the last provision goes back to the contact the balance is on (it can be an older contact).
+        // Leave salary reversals go back to the employee's own contact (the balance is read per contact).
         const pid = {}, prevPid = {};
         for (const e of st.emps) { if (e.pid) pid[e.name] = e.pid; prevPid[e.name] = e.prev_pid || e.pid; }
         const entries = entriesFromAoa(Indemnity._je());
-        const hasReversal = Indemnity._model().prev ? 1 : 0;
+        const kinds = Indemnity._jeKinds ? Indemnity._jeKinds() : entries.map((x, k) => ({ kind: k === 0 && Indemnity._model().prev ? 'rev' : 'new', part: 'eos' }));
         entries.forEach((e, k) => { for (const l of e.lines) {
-          const map = k < hasReversal ? prevPid : pid;
+          const kd = kinds[k] || {};
+          const map = kd.kind === 'rev' && kd.part === 'eos' ? prevPid : pid;
           if (l.partner && map[l.partner]) l.partner = map[l.partner];
         } });
         createInOdoo('eosi', entries, btn);

@@ -38,7 +38,9 @@ def rnd(v: float, dec: int) -> float:
 # ------------------------------------------------------------------ employees
 def employees_from_odoo(c: OdooClient, as_of: str) -> list[dict]:
     F = ["employee_id", "date_start", "wage"] + (["total_monthly_salary"] if c.has_field("hr.contract", "total_monthly_salary") else [])
-    allow_f = [f for f in ("housing_allowance", "transportation_allowance", "other_allowances", "special_allowances")
+    # Allowance fields: generic names + Odoo's UAE payroll (l10n_ae_hr_payroll) contract fields.
+    allow_f = [f for f in ("housing_allowance", "transportation_allowance", "other_allowances", "special_allowances",
+                           "l10n_ae_housing_allowance", "l10n_ae_transportation_allowance", "l10n_ae_other_allowances")
                if c.has_field("hr.contract", f)]
     cts = c.search_read("hr.contract", [["company_id", "=", c.company_id], ["state", "=", "open"],
                                         ["date_start", "<=", as_of]], F + allow_f, limit=2000)
@@ -56,7 +58,7 @@ def employees_from_odoo(c: OdooClient, as_of: str) -> list[dict]:
         out.append({"code": e.get("registration_number") or e.get("barcode") or "", "name": e["name"],
                     "join": e.get("first_contract_date") or ct["date_start"], "basic": ct["wage"] or 0.0,
                     "allow": round(monthly - (ct["wage"] or 0), 6), "unpaid": unpaid.get(e["id"], 0.0),
-                    "paid": 0.0, "plus1": False, "prev": None,
+                    "paid": 0.0, "plus1": False, "prev": None, "employee_id": e["id"],
                     "partner_id": e["work_contact_id"][0] if e.get("work_contact_id") else None})
     return out
 

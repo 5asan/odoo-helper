@@ -3,7 +3,8 @@
 - ECL: the receivable ledger (every posted line, for FIFO aging) and a trial balance at the as-of date.
 - TB by partner: ledger totals per account + partner (one bucket before the period, then one per year; the page
   only cuts by year, so this is exact and far smaller than every line) and Odoo's own Trial Balance per year.
-- Indemnity: employees from HR contracts and each one's last provision from the provision account.
+- Indemnity: employees from HR contracts and each one's last provision from the provision account; for the UAE also
+  annual leave taken / allocated (Time Off) and the last leave salary provision.
 All functions only READ Odoo. The caller sets c.company_id to the company first.
 """
 
@@ -391,7 +392,100 @@ def _match_provision_by_name(c: OdooClient, acc_id: int, emps: list[dict], as_of
     return left
 
 
-def eosi_employees(c: OdooClient, as_of: str, provision_account: str = "") -> dict:
+LEAVE_RX = r"leave salar|leave pay|annual leave|vacation|leave provision|إجاز"
+_ANNUAL_RX = r"annual|paid time off|vacation|سنوي|اعتيادي"
+_NOT_ANNUAL_RX = r"unpaid|sick|maternity|paternity|parental|compassion|bereave|hajj|study|بدون|مرض|أمومة|وضع|حج"
+
+
+def _company_country(c: OdooClient) -> str:
+    try:
+        co = c.read("res.company", [c.company_id], ["country_id"])[0]
+        if not co.get("country_id"):
+            return ""
+        return c.read("res.country", [co["country_id"][0]], ["code"])[0].get("code") or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def annual_leave(c: OdooClient, emp_ids: list[int], as_of: str) -> dict:
+    """Annual leave per employee from Odoo Time Off, up to the as-of date: days taken (approved leaves of the annual
+    leave type(s); a leave running past the date counts in part) and days allocated (approved allocations), if the
+    company uses allocations. Types: names like Annual / Paid Time Off / Vacation, never unpaid or sick leave."""
+    out = {"types": [], "taken": {}, "alloc": None}
+    if not emp_ids:
+        return out
+    try:
+        types = [t for t in c.search_read("hr.leave.type", [], ["name"], limit=500)
+                 if re.search(_ANNUAL_RX, t["name"] or "", re.I) and not re.search(_NOT_ANNUAL_RX, t["name"] or "", re.I)]
+    except Exception:  # noqa: BLE001  (Time Off app not installed)
+        return out
+    if not types:
+        return out
+    tids = [t["id"] for t in types]
+    out["types"] = [t["name"] for t in types]
+    end = date.fromisoformat(as_of)
+    lv = c.search_read("hr.leave", [["employee_id", "in", emp_ids], ["state", "=", "validate"],
+                                    ["holiday_status_id", "in", tids], ["request_date_from", "<=", as_of]],
+                       ["employee_id", "number_of_days", "request_date_from", "request_date_to"], limit=50000)
+    for l in lv:
+        d1, d2 = date.fromisoformat(l["request_date_from"]), date.fromisoformat(l["request_date_to"])
+        days = l["number_of_days"] or 0
+        if d2 > end:  # leave runs past the as-of date: count the part before it
+            days = days * ((end - d1).days + 1) / ((d2 - d1).days + 1)
+        eid = l["employee_id"][0]
+        out["taken"][eid] = out["taken"].get(eid, 0.0) + days
+    try:
+        al = c.search_read("hr.leave.allocation", [["employee_id", "in", emp_ids], ["state", "=", "validate"],
+                                                   ["holiday_status_id", "in", tids], ["date_from", "<=", as_of]],
+                           ["employee_id", "number_of_days"], limit=50000)
+    except Exception:  # noqa: BLE001
+        al = []
+    if al:
+        out["alloc"] = {}
+        for a in al:
+            eid = a["employee_id"][0] if a.get("employee_id") else 0
+            out["alloc"][eid] = out["alloc"].get(eid, 0.0) + (a["number_of_days"] or 0)
+    return out
+
+
+def _leave_provision(c: OdooClient, accs: list[dict], emps: list[dict], as_of: str, leave_account: str) -> dict:
+    """Last leave salary provision per employee: their balance on the leave provision account up to the as-of date.
+    The account is found by itself (a liability named leave salary / leave pay / annual leave / vacation) unless
+    chosen."""
+    label = lambda a: f'{a["code"]} {a["name"]}'  # noqa: E731
+    code = (leave_account or "").split(" ")[0].strip()
+    detected = False
+    if code:
+        prov = next((a for a in accs if a["code"] == code), None)
+    else:
+        cands = [a for a in accs if re.search(LEAVE_RX, a["name"], re.I) and a["account_type"].startswith("liability")
+                 and not re.search(eosi.EOS_RX, a["name"], re.I)]
+        if len(cands) > 1:
+            bal = {_key(r["account_id"]): r["balance"] for r in c.group_totals(
+                ML, _posted(c) + [["account_id", "in", [a["id"] for a in cands]], ["date", "<=", as_of]],
+                ["account_id"], ["balance"])}
+            cands.sort(key=lambda a: -abs(bal.get(a["id"], 0.0)))
+        prov, detected = (cands[0] if cands else None), bool(cands)
+    exp = next((a for a in accs if re.search(LEAVE_RX, a["name"], re.I) and a["account_type"].startswith("expense")
+                and not re.search(eosi.EOS_RX, a["name"], re.I)), None)
+    if not prov:
+        return {"missing": True, "asked": leave_account or ""}
+    rows = c.group_totals(ML, _posted(c) + [["account_id", "=", prov["id"]], ["date", "<=", as_of]],
+                          ["partner_id"], ["balance"])
+    by_p = {_key(r.get("partner_id")): -(r.get("balance") or 0.0) for r in rows}
+    split = any(k for k, v in by_p.items() if k and abs(v) > 0.0005)
+    own = {e.get("partner_id") for e in emps if e.get("partner_id")}
+    for e in emps:
+        e["lprev"] = by_p.get(e.get("partner_id") or -1, 0.0) if split else 0.0
+    names = {_key(r.get("partner_id")): (r["partner_id"][1] if isinstance(r.get("partner_id"), (list, tuple)) else "")
+             for r in rows}
+    left = [{"partner": names.get(k) or "(no partner)", "balance": v} for k, v in by_p.items()
+            if split and abs(v) >= 0.0005 and k not in own]
+    return {"total": sum(by_p.values()), "split": split, "account": prov["code"], "account_label": label(prov),
+            "detected": detected, "expense_label": label(exp) if exp else "", "date": as_of, "unmatched": left}
+
+
+def eosi_employees(c: OdooClient, as_of: str, provision_account: str = "", leave_account: str = "") -> dict:
     emps = eosi.employees_from_odoo(c, as_of)
     accs = c.search_read("account.account", c.company_domain("account.account"), ["code", "name", "account_type"],
                          limit=10000)
@@ -421,7 +515,15 @@ def eosi_employees(c: OdooClient, as_of: str, provision_account: str = "") -> di
     for e in emps:
         if e.get("prev") is None:
             e["prev"] = 0.0
+    # UAE: annual leave taken / allocated in Time Off and the last leave salary provision (the page ignores them
+    # under Kuwait law).
+    leave = annual_leave(c, [e["employee_id"] for e in emps if e.get("employee_id")], as_of)
+    lprev = _leave_provision(c, accs, emps, as_of, leave_account)
     # pid = the employee's own contact in Odoo, so entry lines never depend on a (possibly duplicated) name.
     return {"employees": [{**{k: e[k] for k in ("code", "name", "join", "basic", "allow", "unpaid", "paid", "prev", "plus1")},
-                           "pid": e.get("partner_id"), "prev_from": e.get("prev_from", ""), "prev_pid": e.get("prev_pid")} for e in emps],
-            "previous": info}
+                           "pid": e.get("partner_id"), "prev_from": e.get("prev_from", ""), "prev_pid": e.get("prev_pid"),
+                           "ltaken": round(leave["taken"].get(e.get("employee_id"), 0.0), 4),
+                           "lalloc": (round(leave["alloc"].get(e.get("employee_id"), 0.0), 4) if leave["alloc"] is not None else ""),
+                           "lprev": e.get("lprev", 0.0)} for e in emps],
+            "previous": info, "leave_previous": lprev, "leave_types": leave["types"],
+            "leave_allocations": leave["alloc"] is not None, "country": _company_country(c)}

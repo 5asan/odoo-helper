@@ -153,8 +153,8 @@ class HelperLink:
             f.write_text(json.dumps(all_, ensure_ascii=False, indent=0), encoding="utf-8")
             return {"saved": len(mine)}
 
-    def eosi_employees(self, cid: int, as_of: str, prov: str) -> dict:
-        return self._in_company(cid, lambda c: helper_data.eosi_employees(c, as_of, prov))
+    def eosi_employees(self, cid: int, as_of: str, prov: str, lprov: str = "") -> dict:
+        return self._in_company(cid, lambda c: helper_data.eosi_employees(c, as_of, prov, lprov))
 
     def create_entries(self, cid: int, entries: list[dict]) -> dict:
         """Create DRAFT journal entries (the user pressed the button and confirmed). All or nothing is checked
@@ -346,7 +346,7 @@ def _make_handler(link: HelperLink):
                 if path == "/api/gl_data":
                     return self._json(200, link.gl_data(int(one("company", "0")), one("from"), one("to")))
                 if path == "/api/eosi_employees":
-                    return self._json(200, link.eosi_employees(int(one("company", "0")), one("as_of"), one("prov")))
+                    return self._json(200, link.eosi_employees(int(one("company", "0")), one("as_of"), one("prov"), one("lprov")))
                 if path == "/api/session":
                     return self._json(200, link.session())
                 if path == "/api/masterdata":
